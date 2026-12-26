@@ -1,8 +1,6 @@
 """Climate entity for an IRSAP radiator."""
 from __future__ import annotations
 
-import asyncio
-import logging
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -15,7 +13,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -27,22 +24,16 @@ from .const import (
     DEFAULT_BOOST_HOURS,
     DEFAULT_BOOST_TEMP,
     DEFAULT_COMFORT_TEMP,
-    DOMAIN,
     MAX_TEMP,
     MIN_TEMP,
 )
 from .coordinator import IrsapCoordinator
-from .protocol import CMD_MANUAL, CMD_OFF, CMD_PROGRAM, CMD_TEMPORARY, build_command, is_timed
-from .radiator import IrsapError
-
-_LOGGER = logging.getLogger(__name__)
+from .entity import radiator_device_info
+from .protocol import CMD_MANUAL, CMD_OFF, CMD_PROGRAM, CMD_TEMPORARY, RadiatorState, build_command, is_timed
 
 COMMAND_NAMES = {CMD_OFF: "off", CMD_PROGRAM: "program", CMD_TEMPORARY: "temporary", CMD_MANUAL: "manual"}
 
 TIMER_TICK = timedelta(minutes=1)  # the remaining time is recomputed every minute, without any Bluetooth traffic
-COMMAND_ATTEMPTS = 3  # a command is sent again after a connection failure (radiator at the edge of the proxy range)
-COMMAND_RETRY_PAUSE = 5  # seconds between two attempts
-REFRESH_DELAY = 3  # seconds to let the radiator close the connection before reading it back
 
 
 async def async_setup_entry(
@@ -71,15 +62,8 @@ class IrsapClimate(CoordinatorEntity[IrsapCoordinator], ClimateEntity):
     def __init__(self, coordinator: IrsapCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
         self._entry = entry
-        address = coordinator.radiator.address
-        self._attr_unique_id = address
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, address)},
-            connections={(CONNECTION_BLUETOOTH, address)},
-            name=entry.title,
-            manufacturer="IRSAP",
-            model="Electric radiator (BLE)",
-        )
+        self._attr_unique_id = coordinator.radiator.address
+        self._attr_device_info = radiator_device_info(coordinator)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -172,29 +156,11 @@ class IrsapClimate(CoordinatorEntity[IrsapCoordinator], ClimateEntity):
             await self._async_command(CMD_MANUAL, temp=temperature)
 
     async def _async_command(self, command: int, **params: float) -> None:
-        state = self.coordinator.data
-        name = COMMAND_NAMES.get(command, str(command))
-        if state is None or state.program is None:
-            _LOGGER.warning("Command %s for %s refused: the weekly program has not been read yet", name, self.entity_id)
-            raise HomeAssistantError("The weekly program of the radiator has not been read yet, try again in a minute")
-        # Every command carries the whole configuration table: send back the program and the
-        # temperature correction the radiator has now
-        announce, blob = build_command(
-            command, program=state.program, temp_offset=state.temp_offset, **params
-        )
-        for attempt in range(1, COMMAND_ATTEMPTS + 1):
-            try:
-                await self.coordinator.radiator.async_send(announce, blob)
-                break
-            except IrsapError as err:
-                # The error shown in the UI is not written to the log, so keep a trace here
-                _LOGGER.warning(
-                    "Command %s for %s failed (attempt %d of %d): %s", name, self.entity_id, attempt, COMMAND_ATTEMPTS, err
-                )
-                if attempt == COMMAND_ATTEMPTS:
-                    # Still raised to the Climate entity, so scripts and automations can detect the failure
-                    raise HomeAssistantError(str(err)) from err
-                await asyncio.sleep(COMMAND_RETRY_PAUSE)
-        _LOGGER.debug("Command %s sent to %s", name, self.entity_id)
-        await asyncio.sleep(REFRESH_DELAY)
-        await self.coordinator.async_refresh()
+        def build(state: RadiatorState) -> tuple[bytes, bytes]:
+            if state.program is None:
+                raise ValueError("the weekly program could not be read")
+            # Every command carries the whole configuration table: send back the program and the settings
+            # the radiator has now
+            return build_command(command, program=state.program, settings=state.settings, **params)
+
+        await self.coordinator.async_command(COMMAND_NAMES.get(command, str(command)), build)

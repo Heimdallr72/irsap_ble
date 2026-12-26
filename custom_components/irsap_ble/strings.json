@@ -53,6 +53,19 @@
           "heat": "Heat"
         }
       }
+    },
+    "switch": {
+      "window_detection": {
+        "name": "Open-window detection"
+      },
+      "key_lock": {
+        "name": "Key lock"
+      }
+    },
+    "number": {
+      "temperature_offset": {
+        "name": "Temperature sensor offset"
+      }
     }
   }
 }

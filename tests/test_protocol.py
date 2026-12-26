@@ -154,25 +154,92 @@ class TestProgram(unittest.TestCase):
 
 
 
-class TestTemperatureOffset(unittest.TestCase):
-    # Real state with the correction record (13) changed from 0 to -3.0 C (0xe2 = -30 tenths)
-    STATE_MINUS_3 = PROGRAM_PLAIN.replace("1321012000", "13210120e2")
+def records(table: bytes, start: int) -> dict[tuple[int, int], tuple[int, bytes]]:
+    """Records of groups 11 and 21 as {(group, id): (offset, value)}, read independently from the code under test."""
+    k, found = start, {}
+    while k + 4 <= len(table) and table[k + 1] in (0x11, 0x21):
+        found[table[k + 1], table[k]] = (k + 4, bytes(table[k + 4 : k + 4 + table[k + 2]]))
+        k += 4 + table[k + 2]
+    return found
 
-    def test_offset_is_read_from_the_state(self):
-        self.assertEqual(protocol.parse_state(bytes.fromhex(PROGRAM_PLAIN)).temp_offset, 0.0)
-        self.assertEqual(protocol.parse_state(bytes.fromhex(self.STATE_MINUS_3)).temp_offset, -3.0)
-        self.assertIsNone(protocol.parse_state(bytes.fromhex(OFF)).temp_offset)
 
-    def test_command_carries_the_current_offset(self):
+class TestCommandsChangeOnlyWhatTheyShould(unittest.TestCase):
+    """Every command rewrites the whole table: a record that is not listed here must keep the radiator's value."""
+
+    # 00 mode, 01 on/off, 05 Comfort or manual setpoint, 06 temporary setpoint, 07 end of the temporary setpoint
+    COMMAND_RECORDS = {(0x21, i) for i in (0x00, 0x01, 0x05, 0x06, 0x07)}
+    PROGRAM = (0x21, 0x09)
+    # Group 11 as laid out in a real state (device identifiers and token left out), then a real group 21
+    STATE = "0011011002" "071101203c" "1811011000" "1911011000" "1a11011000" "1b11011000" \
+        "271109400500001200001800" "00" "281105400000000000" + PROGRAM_EDITED
+
+    def test_all_other_records_are_preserved(self):
+        state = bytearray(bytes.fromhex(self.STATE))
+        for key, (offset, value) in records(state, 0).items():   # make every value differ from the templates
+            if key not in self.COMMAND_RECORDS | {self.PROGRAM} and offset > 5 and value:
+                state[offset] ^= 0x01
+        state[records(state, 0)[0x21, 0x00][0]] = 2
+        in_radiator = records(state, 0)
+        st = protocol.parse_state(bytes(state))
         for cmd in (1, 2, 3, 4):
             kwargs = {"temp": 22.0, "hours": 2} if cmd == 3 else {"temp": 22.0} if cmd == 4 else {}
-            _, before = protocol.build_command(cmd, now=1_800_000_000, **kwargs)
-            for offset in (-3.0, -0.5, 0.0, 2.5):
-                _, blob = protocol.build_command(cmd, temp_offset=offset, now=1_800_000_000, **kwargs)
-                self.assertEqual(protocol.find_offset(blob), offset)
-                self.assertEqual(int.from_bytes(blob[-4:], "little"), zlib.crc32(blob[:-4]) & 0xFFFFFFFF)
-                changed = [i for i in range(len(blob) - 4) if blob[i] != before[i]]
-                self.assertEqual(len(changed), 0 if offset == 0 else 1)
+            _, blob = protocol.build_command(cmd, program=st.program, settings=st.settings, **kwargs)
+            self.assertEqual(int.from_bytes(blob[-4:], "little"), zlib.crc32(blob[:-4]) & 0xFFFFFFFF)
+            sent = records(blob, 56)
+            self.assertEqual(len(sent), 7 + 11)
+            for key in set(sent) - self.COMMAND_RECORDS:
+                with self.subTest(command=cmd, group=hex(key[0]), record=hex(key[1])):
+                    self.assertEqual(sent[key][1], in_radiator[key][1])
+
+    def test_only_known_settings_are_kept(self):
+        """Nothing else (device identifiers, token) may end up in the state object."""
+        state = bytes.fromhex("0011011002" "2011044061626364") + bytes.fromhex(self.STATE)[5:]
+        self.assertEqual(set(protocol.parse_state(state).settings), protocol.TABLE_RECORDS)
+
+    def test_state_without_settings_leaves_the_template(self):
+        self.assertEqual(protocol.build_command(1, settings={}, now=1_800_000_000),
+                         protocol.build_command(1, now=1_800_000_000))
+
+
+
+class TestSettingsCommand(unittest.TestCase):
+    """Changing one setting must not change anything else, in every mode."""
+
+    GROUP_11 = TestCommandsChangeOnlyWhatTheyShould.STATE[: -len(PROGRAM_EDITED)]
+    SETTINGS = {protocol.SETTING_KEY_LOCK: b"\x01", protocol.SETTING_WINDOW_DETECTION: b"\x00",
+                protocol.SETTING_TEMP_OFFSET: b"\xe2"}
+
+    def check(self, table, now):
+        raw = bytes.fromhex(self.GROUP_11 + table)
+        state, before = protocol.parse_state(raw), records(raw, 0)
+        for key, value in self.SETTINGS.items():
+            announce, blob = protocol.build_settings_command(state, {key: value}, now=now)
+            self.assertEqual(int.from_bytes(announce[4:6], "little"), len(blob))
+            self.assertEqual(int.from_bytes(blob[41:43], "little"), len(blob) - 47)
+            self.assertEqual(int.from_bytes(blob[-4:], "little"), zlib.crc32(blob[:-4]) & 0xFFFFFFFF)
+            sent = {k: v for k, (_, v) in records(blob, 56).items()}
+            self.assertEqual(sent, {**{k: before[k][1] for k in sent}, key: value})
+
+    def test_off(self):
+        self.check(PROGRAM_EDITED, 1_793_000_000)
+
+    def test_program(self):
+        self.check(PROGRAM_PLAIN, 1_793_000_000)
+
+    def test_timer_running(self):
+        end = protocol.parse_state(bytes.fromhex(TIMED_24_2H)).timed_until.timestamp()
+        self.check(TIMED_24_2H, int(end) - 1800)
+
+    def test_manual(self):
+        self.check(PROGRAM_PLAIN.replace("0021011002", "0021011001", 1).replace("05210220f000", "05210220dc00", 1), 1_793_000_000)
+
+    def test_incomplete_state_is_refused(self):
+        with self.assertRaises(ValueError):
+            protocol.build_settings_command(protocol.parse_state(bytes.fromhex(OFF)), self.SETTINGS)
+
+    def test_offset_encoding(self):
+        for offset in (-5.0, -3.0, -0.5, 0.0, 2.5, 5.0):
+            self.assertEqual(protocol.decode_offset(protocol.encode_offset(offset)), offset)
 
 
 if __name__ == "__main__":

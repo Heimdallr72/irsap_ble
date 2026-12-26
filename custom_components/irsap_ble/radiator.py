@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
 import time
 
@@ -116,44 +117,55 @@ class IrsapRadiator:
             raise IrsapError(f"Characteristic {uuid} not found: is this an IRSAP radiator?")
         return char
 
+    async def _async_read(self, client: BleakClient) -> RadiatorState:
+        """Request and read the full radiator state on an open connection."""
+        announce = self._char(client, UUID_ANNOUNCE)
+        for packet in build_status_requests():
+            await client.write_gatt_char(announce, packet, response=True)
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.5)
+        header = bytes(await client.read_gatt_char(self._char(client, UUID_STATUS_HEADER)))
+        total = declared_length(header)
+        data_char = self._char(client, UUID_STATUS_DATA)
+        raw = b""
+        for _ in range(10):  # each read returns the next chunk
+            raw += bytes(await client.read_gatt_char(data_char))
+            if len(raw) >= total:
+                break
+        state = parse_state(raw)
+        if state is None:
+            raise IrsapError(f"Unrecognised state data from {self._name} ({len(raw)} bytes)")
+        return state
+
     async def async_read_state(self) -> RadiatorState:
         """Request and read the full radiator state."""
         async with self._lock:
             client = await self._async_connect()
             try:
                 async with asyncio.timeout(OPERATION_TIMEOUT):
-                    announce = self._char(client, UUID_ANNOUNCE)
-                    for packet in build_status_requests():
-                        await client.write_gatt_char(announce, packet, response=True)
-                        await asyncio.sleep(0.1)
-                    await asyncio.sleep(0.5)
-                    header = bytes(await client.read_gatt_char(self._char(client, UUID_STATUS_HEADER)))
-                    total = declared_length(header)
-                    data_char = self._char(client, UUID_STATUS_DATA)
-                    raw = b""
-                    for _ in range(10):  # each read returns the next chunk
-                        raw += bytes(await client.read_gatt_char(data_char))
-                        if len(raw) >= total:
-                            break
+                    return await self._async_read(client)
             except (BleakError, TimeoutError) as err:
                 await self._async_clear_cache(client)
                 raise IrsapError(f"Reading {self._name} failed: {_describe(err)}") from err
             finally:
                 await self._async_disconnect(client)
-        state = parse_state(raw)
-        if state is None:
-            raise IrsapError(f"Unrecognised state data from {self._name} ({len(raw)} bytes)")
-        return state
 
-    async def async_send(self, announce: bytes, blob: bytes) -> None:
-        """Write a command (announce, then configuration table)."""
+    async def async_send(self, build: Callable[[RadiatorState], tuple[bytes, bytes]]) -> None:
+        """Read the state, build the command from it and write it (announce, then configuration table).
+
+        The table overwrites every setting of the radiator, so it is built from a state read on the same connection:
+        nothing changed in the app or on the radiator since the last poll is lost.
+        """
         async with self._lock:
             client = await self._async_connect()
             try:
                 async with asyncio.timeout(OPERATION_TIMEOUT):
+                    announce, blob = build(await self._async_read(client))
                     await client.write_gatt_char(self._char(client, UUID_ANNOUNCE), announce, response=True)
                     await asyncio.sleep(0.5)
                     await client.write_gatt_char(self._char(client, UUID_CONFIG), blob, response=True)
+            except ValueError as err:
+                raise IrsapError(f"Cannot build the command for {self._name}: {err}") from err
             except (BleakError, TimeoutError) as err:
                 await self._async_clear_cache(client)
                 raise IrsapError(f"Sending the command to {self._name} failed: {_describe(err)}") from err
