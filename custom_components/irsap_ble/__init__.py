@@ -9,7 +9,7 @@ from .const import DOMAIN
 from .coordinator import IrsapCoordinator
 from .radiator import IrsapRadiator
 
-PLATFORMS = [Platform.CLIMATE]
+PLATFORMS = [Platform.CLIMATE, Platform.NUMBER, Platform.SWITCH]
 
 type IrsapConfigEntry = ConfigEntry[IrsapCoordinator]
 

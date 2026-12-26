@@ -1,0 +1,71 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "IRSAP-Heizkörper hinzufügen",
+        "description": "Diese Heizkörper wurden über Bluetooth gefunden. Wähle aus, welche hinzugefügt werden sollen.",
+        "data": {
+          "devices": "Heizkörper"
+        }
+      },
+      "name": {
+        "title": "Heizkörper benennen",
+        "description": "Heizkörper {device}. Wähle den Namen der Entität (zum Beispiel den Raum).",
+        "data": {
+          "name": "Name"
+        }
+      },
+      "confirm": {
+        "title": "IRSAP-Heizkörper hinzufügen",
+        "description": "Heizkörper {device}. Wähle den Namen der Entität (zum Beispiel den Raum).",
+        "data": {
+          "name": "Name"
+        }
+      }
+    },
+    "error": {
+      "none_selected": "Wähle mindestens einen Heizkörper aus."
+    },
+    "abort": {
+      "no_devices_found": "Keine neuen IRSAP-Heizkörper über Bluetooth gefunden. Schließe die App IRSAP NOW, geh näher an den Heizkörper (oder an einen Bluetooth-Proxy) und versuche es erneut.",
+      "already_configured": "Dieser Heizkörper ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "IRSAP-Optionen",
+        "description": "Die Komforttemperatur wird in den Heizkörper zurückgeschrieben, wenn du den Modus auf Automatik stellst (das Programm des Heizkörpers läuft dann weiter). Heizen ist der Modus mit Zeitbegrenzung: Er heizt für die angegebene Anzahl Stunden auf die dafür eingestellte Temperatur, danach läuft das Programm weiter (0 Stunden = ohne Ablauf). Das Abfrageintervall legt fest, wie oft Home Assistant eine Verbindung herstellt, um den Zustand auszulesen.",
+        "data": {
+          "comfort_temp": "Komforttemperatur (Automatik)",
+          "boost_temp": "Temperatur bei Zeitbegrenzung (Heizen)",
+          "boost_hours": "Dauer der Zeitbegrenzung in Stunden (0 = ohne Ablauf)",
+          "scan_interval": "Abfrageintervall (Sekunden)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "climate": {
+      "radiator": {
+        "state": {
+          "heat": "Heizen"
+        }
+      }
+    },
+    "switch": {
+      "window_detection": {
+        "name": "Fenster-offen-Erkennung"
+      },
+      "key_lock": {
+        "name": "Tastensperre"
+      }
+    },
+    "number": {
+      "temperature_offset": {
+        "name": "Offset Temperatursensor"
+      }
+    }
+  }
+}

@@ -49,6 +49,15 @@ Assistant is connecting: the radiator accepts one connection at a time.
 | attribute `remaining_minutes`, `remaining` | timed mode (`heat`) only: time left until the program resumes, in minutes and as `h:mm` (updated every minute) |
 | attribute `until` | program: next program change; manual with timer: end of the timer |
 
+| Setting entity | IRSAP NOW app |
+|---|---|
+| switch "Open-window detection" | open-window detection |
+| switch "Key lock" | key lock |
+| number "Temperature sensor offset" | temperature sensor offset (-5 to +5 C) |
+
+Changing a setting leaves the mode, the setpoint and a running timer as they are. Lowering the offset makes the measured
+temperature drop at once: with open-window detection on, the radiator may take it for an open window and pause.
+
 Options (per radiator): Comfort temperature written back when you choose `auto` (default 24.0 C), timed mode
 temperature (24.0 C) and duration (2 h, 0 = no expiry), polling interval
 (default 300 s). The integration connects only for a few seconds per poll or command, so the phone app keeps working
@@ -64,7 +73,7 @@ affiliation with, or endorsement by, the trademark owners. This project is indep
 ## Known limits
 * Eco / Comfort / antifreeze presets cannot be changed over Bluetooth (the app keeps them locally). Choosing `auto`
   writes back the Comfort value set in the options.
-* The weekly program is edited only in the IRSAP NOW app. Every command sends back the program the radiator had at the last poll, so it is not changed (from 0.1.11; older versions could overwrite it).
+* The weekly program is edited only in the IRSAP NOW app. Every command reads the program from the radiator and sends it back, so it is not changed (from 0.1.11; older versions could overwrite it).
 * Setting a temperature (or choosing `heat`) starts the timed mode; with 0 hours it switches to manual mode until the next change. Use `auto` to return to the program.
 * Temperature range 5-30 C is a safe guess, the real limits were not verified.
 * Tested on the protocol level only (captures from one model, firmware 01.0.55). Writes use the full configuration

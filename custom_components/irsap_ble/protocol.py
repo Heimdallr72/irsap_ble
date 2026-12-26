@@ -5,7 +5,7 @@ All temperatures are sent and received in tenths of a degree Celsius, little-end
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import struct
 import time
@@ -44,6 +44,7 @@ class RadiatorState:
     presets: dict[str, float | None]
     timed_until: datetime | None = None  # end of a running temporary setpoint (record 07), None otherwise
     program: bytes | None = None         # weekly program (record 09): one entry per day, as stored by the radiator
+    settings: dict[tuple[int, int], bytes] = field(default_factory=dict)  # raw values of TABLE_RECORDS
 
 
 def _set_record(blob: bytearray, record_id: int, tenths: int) -> None:
@@ -81,6 +82,57 @@ def _set_program(blob: bytearray, program: bytes) -> None:
     struct.pack_into("<H", blob, PAYLOAD_LENGTH_OFFSET, len(blob) - PAYLOAD_LENGTH_OFFSET - 6)
 
 
+# Settings that no command is meant to change, but that every command overwrites, by record group: (group, id).
+# See PROTOCOL.md for what is known about them.
+PRESERVED_RECORDS = frozenset(
+    [(0x11, i) for i in (0x07, 0x18, 0x19, 0x1A, 0x1B, 0x27, 0x28)] + [(0x21, i) for i in (0x08, 0x12, 0x13, 0x17, 0x19)]
+)
+# Records that the commands set: mode, on/off, Comfort or manual setpoint, temporary setpoint and its end
+COMMAND_RECORDS = frozenset((0x21, i) for i in (0x00, 0x01, 0x05, 0x06, 0x07))
+TABLE_RECORDS = PRESERVED_RECORDS | COMMAND_RECORDS
+
+# Settings that can be changed on their own, see build_settings_command
+SETTING_KEY_LOCK = (0x11, 0x19)          # 1 on, 0 off
+SETTING_WINDOW_DETECTION = (0x21, 0x17)  # 1 on, 0 off
+SETTING_TEMP_OFFSET = (0x21, 0x13)       # signed tenths of a degree
+
+STATE_STARTS = (bytes([0x00, 0x11, 0x01, 0x10]), bytes([0x00, 0x21, 0x01, 0x10]))  # first record of groups 11 and 21
+COMMAND_START = 56  # offset of the first record of a command table, after the second timestamp
+
+
+def _find_settings(data: bytes, start: int) -> dict[tuple[int, int], slice]:
+    """Locate the values of TABLE_RECORDS, walking the table record by record from `start`."""
+    found: dict[tuple[int, int], slice] = {}
+    k = start
+    while 0 <= k and k + 4 <= len(data) and data[k + 1] in (0x11, 0x21):
+        value = slice(k + 4, k + 4 + data[k + 2])
+        if value.stop > len(data):
+            break
+        if (key := (data[k + 1], data[k])) in TABLE_RECORDS:
+            found[key] = value
+        k = value.stop
+    return found
+
+
+def read_settings(state: bytes) -> dict[tuple[int, int], bytes]:
+    """Raw values of TABLE_RECORDS in the state data."""
+    settings: dict[tuple[int, int], bytes] = {}
+    for marker in STATE_STARTS:
+        for key, value in _find_settings(state, state.find(marker)).items():
+            settings.setdefault(key, bytes(state[value]))
+    return settings
+
+
+def _set_settings(
+    blob: bytearray, settings: dict[tuple[int, int], bytes], records: frozenset[tuple[int, int]] = PRESERVED_RECORDS
+) -> None:
+    """Put the settings read from the radiator in a command table (same length only)."""
+    for key, value in _find_settings(blob, COMMAND_START).items():
+        current = settings.get(key) if key in records else None
+        if current is not None and len(current) == value.stop - value.start:
+            blob[value] = current
+
+
 def build_command(
     command: int,
     *,
@@ -88,6 +140,7 @@ def build_command(
     hours: float | None = None,
     comfort: float | None = None,
     program: bytes | None = None,
+    settings: dict[tuple[int, int], bytes] | None = None,
     now: int | None = None,
 ) -> tuple[bytes, bytes]:
     """Return (announce, blob) to write on UUID_ANNOUNCE then UUID_CONFIG.
@@ -97,11 +150,14 @@ def build_command(
     command 2: comfort (C) is the Comfort preset written back (the template value is 24.0).
     program: the weekly program currently stored in the radiator. Every command carries the whole configuration
     table, so without it the program captured in the template would overwrite the one set in the app.
+    settings: RadiatorState.settings, sent back unchanged for the same reason.
     """
     now = int(now or time.time())
     blob = bytearray(bytes.fromhex(TEMPLATES[command]))
     if program is not None:
         _set_program(blob, program)
+    if settings:
+        _set_settings(blob, settings)
     if command == CMD_TEMPORARY:
         if temp is not None:
             _set_record(blob, 0x06, round(temp * 10))
@@ -116,6 +172,41 @@ def build_command(
         _set_record(blob, 0x05, round(temp * 10))
     elif command == CMD_PROGRAM and comfort is not None:
         _set_record(blob, 0x05, round(comfort * 10))
+    return _finish(blob, now)
+
+
+def decode_offset(value: bytes) -> float:
+    """Temperature sensor offset (C) from the raw value of SETTING_TEMP_OFFSET."""
+    return int.from_bytes(value, "little", signed=True) / 10
+
+
+def encode_offset(offset: float) -> bytes:
+    """Raw value of SETTING_TEMP_OFFSET for an offset in C."""
+    return struct.pack("<b", round(offset * 10))
+
+
+def build_settings_command(
+    state: RadiatorState, changes: dict[tuple[int, int], bytes], *, now: int | None = None
+) -> tuple[bytes, bytes]:
+    """Return (announce, blob) that change only the given settings (SETTING_*).
+
+    There is no known command for a single setting: the table sent back is the one the radiator has now, so mode,
+    on/off, setpoints and a running timer stay as they are. `state` must be fresh.
+    """
+    now = int(now or time.time())
+    if state.program is None or not COMMAND_RECORDS | set(changes) <= set(state.settings):
+        raise ValueError("the state of the radiator is incomplete")
+    settings = {**state.settings, **changes}
+    timed = state.timed_until is not None and state.timed_until.timestamp() > now
+    # the end of the temporary setpoint (record 07) is 4 bytes long only in the table of the timed mode
+    blob = bytearray(bytes.fromhex(TEMPLATES[CMD_TEMPORARY if timed else CMD_PROGRAM]))
+    _set_program(blob, state.program)
+    _set_settings(blob, settings, TABLE_RECORDS)
+    return _finish(blob, now)
+
+
+def _finish(blob: bytearray, now: int) -> tuple[bytes, bytes]:
+    """Set timestamps and CRC of a command table and build its announce packet."""
     blob[0:4] = struct.pack("<I", now)    # leading timestamp
     blob[52:56] = struct.pack("<I", now)  # second timestamp
     blob[-4:] = struct.pack("<I", zlib.crc32(bytes(blob[:-4])) & 0xFFFFFFFF)  # CRC32 of everything before it
@@ -175,6 +266,7 @@ def parse_state(raw: bytes) -> RadiatorState | None:
         timed_until=None if timed in (None, 0, 0xFFFFFFFF) else datetime.fromtimestamp(timed, tz=UTC),
         presets={"antifreeze": tenth(rec(0x02)), "eco": tenth(rec(0x03)), "comfort": tenth(rec(0x05))},
         program=find_program(raw),
+        settings=read_settings(raw),
     )
 
 
