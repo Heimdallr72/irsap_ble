@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix: commands reset the temperature correction set in the IRSAP NOW app to 0, because the configuration table sent with every command holds the value captured at development time. Commands now send back the correction read from the radiator at the last poll, as already done for the weekly program.
+
 ## 0.1.13
 
 - Climate entity: use the `native_*` temperature properties (`_attr_native_temperature_unit`, `native_current_temperature`, `native_target_temperature`). The old ones are deprecated in Home Assistant and stop working in 2027.11.

@@ -44,6 +44,7 @@ class RadiatorState:
     presets: dict[str, float | None]
     timed_until: datetime | None = None  # end of a running temporary setpoint (record 07), None otherwise
     program: bytes | None = None         # weekly program (record 09): one entry per day, as stored by the radiator
+    temp_offset: float | None = None     # correction of the measured temperature set in the app (record 13), C
 
 
 def _set_record(blob: bytearray, record_id: int, tenths: int) -> None:
@@ -81,6 +82,26 @@ def _set_program(blob: bytearray, program: bytes) -> None:
     struct.pack_into("<H", blob, PAYLOAD_LENGTH_OFFSET, len(blob) - PAYLOAD_LENGTH_OFFSET - 6)
 
 
+# Correction of the measured temperature: id 0x13, group 0x21, 1 byte, signed tenths of a degree
+OFFSET_HEADER = bytes([0x13, 0x21, 0x01, 0x20])
+
+
+def find_offset(data: bytes) -> float | None:
+    """Return the temperature correction (C) found in a state or command table, None if absent."""
+    k = data.find(OFFSET_HEADER)
+    if k < 0 or k + 4 >= len(data):
+        return None
+    return int.from_bytes(data[k + 4 : k + 5], "little", signed=True) / 10
+
+
+def _set_offset(blob: bytearray, offset: float) -> None:
+    """Set the temperature correction in a command table."""
+    k = blob.find(OFFSET_HEADER)
+    if k < 0:
+        raise ValueError("temperature correction record not found in template")
+    blob[k + 4 : k + 5] = struct.pack("<b", round(offset * 10))
+
+
 def build_command(
     command: int,
     *,
@@ -88,6 +109,7 @@ def build_command(
     hours: float | None = None,
     comfort: float | None = None,
     program: bytes | None = None,
+    temp_offset: float | None = None,
     now: int | None = None,
 ) -> tuple[bytes, bytes]:
     """Return (announce, blob) to write on UUID_ANNOUNCE then UUID_CONFIG.
@@ -97,11 +119,15 @@ def build_command(
     command 2: comfort (C) is the Comfort preset written back (the template value is 24.0).
     program: the weekly program currently stored in the radiator. Every command carries the whole configuration
     table, so without it the program captured in the template would overwrite the one set in the app.
+    temp_offset: the temperature correction (C) currently stored in the radiator, sent back for the same reason
+    (the template value is 0).
     """
     now = int(now or time.time())
     blob = bytearray(bytes.fromhex(TEMPLATES[command]))
     if program is not None:
         _set_program(blob, program)
+    if temp_offset is not None:
+        _set_offset(blob, temp_offset)
     if command == CMD_TEMPORARY:
         if temp is not None:
             _set_record(blob, 0x06, round(temp * 10))
@@ -175,6 +201,7 @@ def parse_state(raw: bytes) -> RadiatorState | None:
         timed_until=None if timed in (None, 0, 0xFFFFFFFF) else datetime.fromtimestamp(timed, tz=UTC),
         presets={"antifreeze": tenth(rec(0x02)), "eco": tenth(rec(0x03)), "comfort": tenth(rec(0x05))},
         program=find_program(raw),
+        temp_offset=find_offset(area),
     )
 
 

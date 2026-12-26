@@ -177,8 +177,11 @@ class IrsapClimate(CoordinatorEntity[IrsapCoordinator], ClimateEntity):
         if state is None or state.program is None:
             _LOGGER.warning("Command %s for %s refused: the weekly program has not been read yet", name, self.entity_id)
             raise HomeAssistantError("The weekly program of the radiator has not been read yet, try again in a minute")
-        # Every command carries the whole configuration table: send back the program the radiator has now
-        announce, blob = build_command(command, program=state.program, **params)
+        # Every command carries the whole configuration table: send back the program and the
+        # temperature correction the radiator has now
+        announce, blob = build_command(
+            command, program=state.program, temp_offset=state.temp_offset, **params
+        )
         for attempt in range(1, COMMAND_ATTEMPTS + 1):
             try:
                 await self.coordinator.radiator.async_send(announce, blob)

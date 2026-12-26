@@ -153,5 +153,27 @@ class TestProgram(unittest.TestCase):
             self.assertEqual(blob[k + 4 + 0x6E : -4], template[k + 4 + 0x8C : -4])
 
 
+
+class TestTemperatureOffset(unittest.TestCase):
+    # Real state with the correction record (13) changed from 0 to -3.0 C (0xe2 = -30 tenths)
+    STATE_MINUS_3 = PROGRAM_PLAIN.replace("1321012000", "13210120e2")
+
+    def test_offset_is_read_from_the_state(self):
+        self.assertEqual(protocol.parse_state(bytes.fromhex(PROGRAM_PLAIN)).temp_offset, 0.0)
+        self.assertEqual(protocol.parse_state(bytes.fromhex(self.STATE_MINUS_3)).temp_offset, -3.0)
+        self.assertIsNone(protocol.parse_state(bytes.fromhex(OFF)).temp_offset)
+
+    def test_command_carries_the_current_offset(self):
+        for cmd in (1, 2, 3, 4):
+            kwargs = {"temp": 22.0, "hours": 2} if cmd == 3 else {"temp": 22.0} if cmd == 4 else {}
+            _, before = protocol.build_command(cmd, now=1_800_000_000, **kwargs)
+            for offset in (-3.0, -0.5, 0.0, 2.5):
+                _, blob = protocol.build_command(cmd, temp_offset=offset, now=1_800_000_000, **kwargs)
+                self.assertEqual(protocol.find_offset(blob), offset)
+                self.assertEqual(int.from_bytes(blob[-4:], "little"), zlib.crc32(blob[:-4]) & 0xFFFFFFFF)
+                changed = [i for i in range(len(blob) - 4) if blob[i] != before[i]]
+                self.assertEqual(len(changed), 0 if offset == 0 else 1)
+
+
 if __name__ == "__main__":
     unittest.main()
