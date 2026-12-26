@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Fix: commands reset settings made in the IRSAP NOW app (temperature sensor offset to 0, open-window detection to on, key lock to off), because the configuration table sent with every command holds the values captured at development time. Commands now read the radiator first, on the same connection, and send its values back. This also covers a weekly program or a setting changed in the app since the last poll.
-- New setting entities: switches for open-window detection and key lock, number for the temperature sensor offset. German names added.
+- New setting entities: switches for open-window detection and key lock, number for the temperature sensor offset. German translation added.
 - New `PROTOCOL.md`: what is known about the records of the state and command tables.
 
 ## 0.1.13
